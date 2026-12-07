@@ -14,7 +14,7 @@ HOW INJURIES ENTER A PREDICTION
 from __future__ import annotations
 
 import datetime as dt
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Tuple, cast
 
 import numpy as np
 from sqlalchemy import or_
@@ -24,7 +24,11 @@ from app.models import Injury, Player
 
 ELO_PER_IMPORTANCE = 18.0
 MAX_ELO_PENALTY = 90.0
-UNAVAILABLE_STATUSES = {"i", "s", "u"}
+INJURY_STATUSES = {"i"}
+SUSPENSION_STATUSES = {"s"}
+UNAVAILABLE_STATUSES = {"u"}
+DOUBTFUL_STATUSES = {"d"}
+UNAVAILABLE_ALL_STATUSES = INJURY_STATUSES | SUSPENSION_STATUSES | UNAVAILABLE_STATUSES
 
 
 def compute_importance(minutes: float, xg: float, xa: float, team_total_xgxa: float, team_max_minutes: float) -> float:
@@ -36,30 +40,83 @@ def compute_importance(minutes: float, xg: float, xa: float, team_total_xgxa: fl
 
 
 def availability_factor(status: str, chance: int | None) -> float:
-    """How 'out' a player is: 1 = definitely out, 0 = available. Doubtful players count in proportion to the doubt."""
-    if status in UNAVAILABLE_STATUSES:
+    """How out a player is: 1 = definitely out, 0 = available, a partial value for doubt."""
+    if status in UNAVAILABLE_ALL_STATUSES:
         return 1.0
-    if status == "d":
+    if status in DOUBTFUL_STATUSES:
         return 1.0 - (chance if chance is not None else 50) / 100.0
     return 0.0
 
 
-def team_injury_report(db: Session, team_id: int) -> Dict[str, object]:
-    """Current availability picture for a team: Elo penalty + the players behind it (for the UI)."""
+STATUS_LABELS = {
+    "i": "Injury",
+    "s": "Suspension",
+    "u": "Unavailable",
+    "d": "Doubtful",
+    "a": "Available",
+}
+
+
+def team_availability_report(db: Session, team_id: int) -> Dict[str, object]:
+    """Separate player availability categories while retaining one Elo penalty for the prediction adjustment."""
     players = db.query(Player).filter(Player.team_id == team_id).all()
-    out: List[dict] = []
+    categories: Dict[str, List[dict]] = {
+        "injuries": [],
+        "suspensions": [],
+        "unavailable": [],
+        "doubtful": [],
+    }
     penalty = 0.0
-    for p in players:
-        f = availability_factor(p.status or "a", p.chance_of_playing)
-        if f <= 0:
+
+    for player in players:
+        status = player.status or "a"
+        factor = availability_factor(status, player.chance_of_playing)
+        if factor <= 0:
             continue
-        impact = f * (p.importance_weight or 0.0)
+        impact = factor * (player.importance_weight or 0.0)
         penalty += impact * ELO_PER_IMPORTANCE
-        out.append({"player": p.name, "position": p.position, "status": p.status, "chance_of_playing": p.chance_of_playing,
-                    "news": p.news, "importance": p.importance_weight, "impact": round(impact, 3)})
-    out.sort(key=lambda r: -r["impact"])
-    return {"count": len(out), "importance_sum": round(sum(r["impact"] for r in out), 3),
-            "elo_penalty": round(min(penalty, MAX_ELO_PENALTY), 1), "players": out[:8], "has_data": bool(players)}
+        item = {
+            "player": player.name,
+            "position": player.position,
+            "status": status,
+            "status_label": STATUS_LABELS.get(status, status),
+            "chance_of_playing": player.chance_of_playing,
+            "news": player.news,
+            "importance": player.importance_weight,
+            "impact": round(impact, 3),
+        }
+        if status in INJURY_STATUSES:
+            categories["injuries"].append(cast(Dict[str, object], item))
+        elif status in SUSPENSION_STATUSES:
+            categories["suspensions"].append(cast(Dict[str, object], item))
+        elif status in UNAVAILABLE_STATUSES:
+            categories["unavailable"].append(cast(Dict[str, object], item))
+        elif status in DOUBTFUL_STATUSES:
+            categories["doubtful"].append(cast(Dict[str, object], item))
+
+    for rows in categories.values():
+        rows.sort(key=lambda row: -row["impact"])
+
+    return {
+        "count": sum(len(rows) for rows in categories.values()),
+        "importance_sum": round(sum(row["impact"] for rows in categories.values() for row in rows), 3),
+        "elo_penalty": round(min(penalty, MAX_ELO_PENALTY), 1),
+        "has_data": bool(players),
+        **categories,
+    }
+
+
+def team_injury_report(db: Session, team_id: int) -> Dict[str, object]:
+    """Backward-compatible injury-only report; non-injury statuses are in team_availability_report."""
+    report = team_availability_report(db, team_id)
+    injuries = cast(List[dict], report["injuries"])
+    return {
+        "count": len(injuries),
+        "importance_sum": round(sum(row["impact"] for row in injuries), 3),
+        "elo_penalty": report["elo_penalty"],
+        "players": injuries,
+        "has_data": report["has_data"],
+    }
 
 
 def make_injury_lookup(db: Session) -> Callable[[int, dt.date], Tuple[float, float]]:

@@ -15,7 +15,7 @@ import requests
 from sqlalchemy.orm import Session
 
 from app.data_sources import http
-from app.injuries import UNAVAILABLE_STATUSES, compute_importance
+from app.injuries import INJURY_STATUSES, compute_importance
 from app.models import Injury, Player, Team
 from app.team_aliases import normalize_team_name
 
@@ -76,7 +76,7 @@ def sync_fpl(db: Session, data: Optional[dict] = None, today: Optional[dt.date] 
             stats["players"] += 1
 
             open_inj = db.query(Injury).filter(Injury.player_id == player.id, Injury.source == "fpl", Injury.date_back.is_(None)).first()
-            out_now = player.status in UNAVAILABLE_STATUSES or (player.status == "d" and (player.chance_of_playing or 0) < 50)
+            out_now = player.status in INJURY_STATUSES
             if out_now and open_inj is None:
                 db.add(Injury(player_id=player.id, date_out=today, reason=player.news, source="fpl"))
                 stats["injuries_opened"] += 1

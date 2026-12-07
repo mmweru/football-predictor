@@ -1219,6 +1219,81 @@ main {
   text-shadow: 0 0 20px rgba(255, 215, 0, 0.3);
 }
 
+/* Availability Section */
+.availability-section {
+  margin-bottom: 2rem;
+}
+
+.availability-section[hidden] {
+  display: none;
+}
+
+.availability-section h3,
+.availability-team h4,
+.availability-category h5 {
+  font-family: 'Oswald', sans-serif;
+  font-weight: 600;
+  color: var(--gray-light);
+}
+
+.availability-section h3 {
+  font-size: 1.2rem;
+  margin-bottom: 1rem;
+}
+
+.availability-teams {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 1rem;
+}
+
+.availability-team {
+  padding: 1rem;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--radius-md);
+}
+
+.availability-team h4 {
+  font-size: 1.05rem;
+  margin-bottom: 0.75rem;
+}
+
+.availability-categories {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.availability-category h5 {
+  font-size: 0.85rem;
+  margin-bottom: 0.4rem;
+}
+
+.availability-player {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.45rem 0;
+  color: var(--gray-light);
+  font-size: 0.9rem;
+}
+
+.availability-tag {
+  min-width: 1.5rem;
+  padding: 0.1rem 0.25rem;
+  border-radius: 4px;
+  background: rgba(255, 215, 0, 0.14);
+  color: var(--gold);
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.availability-empty {
+  color: var(--gray);
+  font-size: 0.85rem;
+}
+
 /* Factors Section */
 .factors-section {
   margin-bottom: 2rem;
@@ -1694,6 +1769,12 @@ footer p {
       <div class="prediction-box">
         <h3>Most Likely Outcome</h3>
         <div class="prediction-value" id="predicted-outcome-value">—</div>
+      </div>
+
+      <!-- Player Availability -->
+      <div class="availability-section" id="availability-section" hidden>
+        <h3>Player Availability</h3>
+        <div class="availability-teams" id="availability-teams"></div>
       </div>
 
       <!-- Factors -->
@@ -2263,6 +2344,63 @@ function renderResult(data) {
     A: data.away_team + ' Win' 
   };
   document.getElementById('predicted-outcome-value').textContent = outcomeLabels[data.predicted_outcome];
+
+  const availabilitySection = document.getElementById('availability-section');
+  const availabilityTeams = document.getElementById('availability-teams');
+  availabilityTeams.replaceChildren();
+  const availability = data.availability || {};
+  const teamReports = [
+    [data.home_team, availability.home],
+    [data.away_team, availability.away],
+  ].filter(([, report]) => report && report.has_data);
+
+  availabilitySection.hidden = teamReports.length === 0;
+  for (const [teamName, report] of teamReports) {
+    const injuryRows = (report.injuries || []).filter(player => player.status === 'i');
+    const otherRows = Object.values(report)
+      .filter(Array.isArray)
+      .flat()
+      .filter(player => player.status !== 'i');
+    const team = document.createElement('section');
+    team.className = 'availability-team';
+    const teamHeading = document.createElement('h4');
+    teamHeading.textContent = teamName;
+    team.appendChild(teamHeading);
+
+    const categories = document.createElement('div');
+    categories.className = 'availability-categories';
+    for (const [label, players] of [['Injuries', injuryRows], ['Other availability', otherRows]]) {
+      const category = document.createElement('div');
+      category.className = 'availability-category';
+      const heading = document.createElement('h5');
+      heading.textContent = label;
+      category.appendChild(heading);
+
+      if (players.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'availability-empty';
+        empty.textContent = 'None reported';
+        category.appendChild(empty);
+      } else {
+        for (const player of players) {
+          const item = document.createElement('div');
+          item.className = 'availability-player';
+          const tag = document.createElement('span');
+          tag.className = 'availability-tag';
+          tag.textContent = (player.status || '?').toUpperCase();
+          const name = document.createElement('span');
+          name.textContent = [player.player, player.position, player.status_label]
+            .filter(Boolean)
+            .join(' · ');
+          item.append(tag, name);
+          category.appendChild(item);
+        }
+      }
+      categories.appendChild(category);
+    }
+    team.appendChild(categories);
+    availabilityTeams.appendChild(team);
+  }
 
   // Render factors
   const factorsList = document.getElementById('factors-list');

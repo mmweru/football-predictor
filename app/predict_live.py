@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 from types import SimpleNamespace
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, cast
 
 import numpy as np
 import pandas as pd
@@ -21,7 +21,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.feature_engine import FeatureEngine, load_matches_frame, team_info, MAX_REST_DAYS
-from app.injuries import team_injury_report
+from app.injuries import team_availability_report
 from app.leagues import TIER_BY_NAME, canonical_league
 from app.models import Match, Prediction, Team
 from app.modeling import LABELS, scoreline_summary
@@ -43,7 +43,7 @@ def get_engine(db: Session) -> FeatureEngine:
         if not frame.empty:
             eng.run(frame[frame["home_score"].notna()])        # state only; fixtures are featurised on demand below
         _engine_cache.update(key=key, engine=eng)
-    return _engine_cache["engine"]
+    return cast(FeatureEngine, _engine_cache["engine"])
 
 
 def matchup_features(db: Session, home: Team, away: Team, date: dt.date, overrides: Optional[dict] = None) -> dict:
@@ -76,13 +76,22 @@ def _factors(f: dict, home: str, away: str, hrep: dict, arep: dict, ex: dict) ->
     out: List[dict] = []
     add = lambda cat, detail: out.append({"category": cat, "detail": detail})
 
-    # 1 injuries
-    for name, rep in ((home, hrep), (away, arep)):
-        if rep["has_data"] and rep["count"]:
-            top = ", ".join(f'{p["player"]} ({p["status"]})' for p in rep["players"][:3])
-            add("Injuries", f"{name}: {rep['count']} unavailable ({top}); rating adjusted by -{rep['elo_penalty']:.0f}.")
-        elif not rep["has_data"]:
-            add("Injuries", f"{name}: no injury data loaded (EPL: run sync_data --fpl; EFL: POST /api/injuries) — not factored in.")
+    # 1 availability - keep categories separate
+    for name, report in ((home, hrep), (away, arep)):
+        for category, label in (
+            ("injuries", "Injuries"),
+            ("suspensions", "Suspensions"),
+            ("unavailable", "Unavailable"),
+            ("doubtful", "Doubtful"),
+        ):
+            rows = report.get(category, [])
+            if rows:
+                names = ", ".join(row["player"] for row in rows[:5])
+                add(label, f"{name}: {names}.")
+        if report["has_data"] and report["elo_penalty"]:
+            add("Availability impact", f"{name}: combined availability impact lowers the Elo adjustment by -{report['elo_penalty']:.0f}.")
+        elif not report["has_data"]:
+            add("Availability", f"{name}: no current availability data loaded — not factored in.")
     # 2 home advantage
     add("Home advantage", f"{home} take {f['home_team_hfa']:.2f} more points/game at home than away; league-wide home win rate {f['league_home_win_rate']*100:.0f}%.")
     # 3 fatigue
@@ -120,7 +129,7 @@ def _factors(f: dict, home: str, away: str, hrep: dict, arep: dict, ex: dict) ->
     # suspension proxy
     for name, side in ((home, "home"), (away, "away")):
         if f[f"{side}_red_last"] and f[f"{side}_red_last"] > 0:
-            add("Injuries", f"{name} had a player sent off last match — likely suspension.")
+            add("Suspensions", f"{name} had a player sent off last match — likely suspension.")
     return out
 
 
@@ -163,18 +172,27 @@ def predict_matchup(db: Session, model, home: Team, away: Team, date: Optional[d
         if k in feats and v is not None:
             feats[k] = float(v)
     feats["elo_diff"] = feats["home_elo"] - feats["away_elo"]
-    hrep, arep = team_injury_report(db, home.id), team_injury_report(db, away.id)
-    hp, ap = injury_penalty_override if injury_penalty_override else (hrep["elo_penalty"], arep["elo_penalty"])
+    hrep = cast(Dict[str, object], team_availability_report(db, home.id))
+    arep = cast(Dict[str, object], team_availability_report(db, away.id))
+    hp, ap = injury_penalty_override if injury_penalty_override else (
+        float(cast(float, hrep["elo_penalty"])), float(cast(float, arep["elo_penalty"]))
+    )
     adj = apply_injury_adjustment(feats, hp, ap)
     frame = pd.DataFrame([adj])
     proba = model.predict(frame, use_market=use_market)[0]
     ex = scoreline_summary(adj["exp_home_goals"], adj["exp_away_goals"])
-    probs = {l: float(p) for l, p in zip(LABELS, proba)}
+    probs = cast(Dict[str, float], {l: float(p) for l, p in zip(LABELS, proba)})
     market = None if np.isnan(adj["mkt_p_home"]) else {"H": adj["mkt_p_home"], "D": adj["mkt_p_draw"], "A": adj["mkt_p_away"]}
+    home_injuries = cast(List[dict], hrep["injuries"])
+    away_injuries = cast(List[dict], arep["injuries"])
     return {
-        "probabilities": probs, "predicted_outcome": max(probs, key=probs.get), "used_market_odds": market is not None and use_market,
+        "probabilities": probs, "predicted_outcome": max(probs, key=lambda key: probs[key]), "used_market_odds": market is not None and use_market,
         "market_probabilities": market, "expected_goals": ex, "factors": _factors(adj, home.name, away.name, hrep, arep, ex),
-        "injuries": {"home": hrep, "away": arep},
+        "injuries": {
+            "home": {"count": len(home_injuries), "players": home_injuries},
+            "away": {"count": len(away_injuries), "players": away_injuries},
+        },
+        "availability": {"home": hrep, "away": arep},
         "key_players": {"home": _star_players(db, home.id, date), "away": _star_players(db, away.id, date)},
         "features": {k: (None if isinstance(v, float) and np.isnan(v) else v) for k, v in adj.items()},
     }

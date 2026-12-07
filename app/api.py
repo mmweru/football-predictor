@@ -132,6 +132,7 @@ class PredictResponse(BaseModel):
     used_market_odds: bool = False
     injuries: Optional[dict] = None
     key_players: Optional[dict] = None
+    availability: Optional[dict] = None
 
 
 class InjuryRequest(BaseModel):
@@ -247,7 +248,8 @@ def predict(req: PredictRequest):
                 factors.append(PredictionFactor(label="Player stats", detail=f"{name} key players: " + ", ".join(details)))
         return PredictResponse(home_team=home.name, away_team=away.name, match_date=date, probabilities=r["probabilities"],
                                predicted_outcome=r["predicted_outcome"], key_factors=factors, expected_goals=ex,
-                               used_market_odds=r["used_market_odds"], injuries=r["injuries"], key_players=r["key_players"])
+                               used_market_odds=r["used_market_odds"], injuries=r["injuries"], key_players=r["key_players"],
+                               availability=r["availability"])
     finally:
         db.close()
 
